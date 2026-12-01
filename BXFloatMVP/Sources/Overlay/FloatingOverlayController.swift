@@ -30,12 +30,16 @@ final class FloatingOverlayController: CamSettingsPanelDelegate, FloatingBubbleV
     private var settingsPanel: CamSettingsPanel?
     private var panelVisible = false
     private var pickerChromeHidden = false
+    /// 用户双指长按隐藏悬浮球/面板；再双指长按恢复。不关 overlayEnabled，拉流/替换照旧。
+    private var userChromeHidden = false
     private var reattachTimer: Timer?
     /// 避免 isShootSession 扫层级时同步重入，把定时器启动嵌套起来。
     private var startingReattachTimer = false
     private var pullKey: String?
     /// 换源代次：作废 USB 延迟回调，防止旧模式串到新模式
     private var sourceGeneration: UInt64 = 0
+    /// 挂在宿主窗上的双指长按（不 cancel 单指，避免挡抖音）
+    private var hostTwoFingerRecognizers: [ObjectIdentifier: UILongPressGestureRecognizer] = [:]
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -108,6 +112,7 @@ final class FloatingOverlayController: CamSettingsPanelDelegate, FloatingBubbleV
         }
         syncReplaceForCurrentSurface()
         apply(MediaConfigStore.shared.config)
+        installTwoFingerChromeToggleOnHostWindows()
         startReattachTimer()
         restoreHostKeyWindow()
     }
@@ -223,6 +228,7 @@ final class FloatingOverlayController: CamSettingsPanelDelegate, FloatingBubbleV
                 self.suppressReattachForShoot()
                 return
             }
+            self.installTwoFingerChromeToggleOnHostWindows()
             self.reattachIfNeeded(reason: "timer")
         }
         if let t = reattachTimer {
@@ -341,6 +347,7 @@ final class FloatingOverlayController: CamSettingsPanelDelegate, FloatingBubbleV
             }
             bubbleView?.removeFromSuperview()
             bubbleView = nil
+            userChromeHidden = false
             hidePanel()
             floatWindow?.isHidden = true
             return
@@ -367,13 +374,88 @@ final class FloatingOverlayController: CamSettingsPanelDelegate, FloatingBubbleV
         isolateTransport(for: config.connectionMode)
 
         ensureBubble(on: host)
+        installTwoFingerChromeToggleOnHostWindows()
         bubbleView?.setReplaceActive(config.replaceCameraEnabled)
-        bubbleView?.isHidden = panelVisible || pickerChromeHidden
-        if panelVisible, !pickerChromeHidden, let panel = settingsPanel {
+        refreshChromeVisibility()
+        if panelVisible, !pickerChromeHidden, !userChromeHidden, let panel = settingsPanel {
             host.bringSubviewToFront(panel)
         }
 
         syncPuller(config)
+    }
+
+    /// 面板/选片/用户隐藏 三态合成；不改替换与拉流。
+    private func refreshChromeVisibility() {
+        let hideBubble = panelVisible || pickerChromeHidden || userChromeHidden
+        bubbleView?.isHidden = hideBubble
+        if userChromeHidden || pickerChromeHidden {
+            settingsPanel?.isHidden = true
+        } else if panelVisible {
+            settingsPanel?.isHidden = false
+        }
+    }
+
+    /// 双指长按切换悬浮球显隐：装在抖音等宿主窗上，cancelsTouchesInView=false。
+    private func installTwoFingerChromeToggleOnHostWindows() {
+        var windows: [UIWindow] = []
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            windows.append(contentsOf: scene.windows)
+        }
+        if windows.isEmpty { windows = UIApplication.shared.windows }
+        var live = Set<ObjectIdentifier>()
+        for w in windows {
+            if w is BXFloatPassthroughWindow { continue }
+            if w.isHidden || w.alpha < 0.01 || w.bounds.width < 2 { continue }
+            let id = ObjectIdentifier(w)
+            live.insert(id)
+            if hostTwoFingerRecognizers[id] != nil { continue }
+            let lp = UILongPressGestureRecognizer(
+                target: self,
+                action: #selector(handleTwoFingerChromeToggle(_:))
+            )
+            lp.numberOfTouchesRequired = 2
+            lp.minimumPressDuration = 0.70
+            lp.cancelsTouchesInView = false
+            lp.delaysTouchesBegan = false
+            lp.delaysTouchesEnded = false
+            w.addGestureRecognizer(lp)
+            hostTwoFingerRecognizers[id] = lp
+            NSLog("BXFloatCam two-finger chrome toggle installed on %@", w.description)
+        }
+        // 清掉已消失窗口上的引用
+        for (id, gr) in hostTwoFingerRecognizers where !live.contains(id) {
+            gr.view?.removeGestureRecognizer(gr)
+            hostTwoFingerRecognizers.removeValue(forKey: id)
+        }
+    }
+
+    @objc private func handleTwoFingerChromeToggle(_ gr: UILongPressGestureRecognizer) {
+        guard gr.state == .began else { return }
+        guard MediaConfigStore.shared.config.overlayEnabled else { return }
+        if pickerChromeHidden { return }
+        userChromeHidden.toggle()
+        if userChromeHidden {
+            // 隐藏球时一并收起面板，避免「球没了面板还在」
+            if panelVisible {
+                panelVisible = false
+                settingsPanel?.endEditing(true)
+                settingsPanel?.removeFromSuperview()
+                settingsPanel = nil
+            }
+            NSLog("BXFloatCam chrome hidden (two-finger long-press)")
+        } else {
+            NSLog("BXFloatCam chrome shown (two-finger long-press)")
+        }
+        refreshChromeVisibility()
+        if !userChromeHidden, !isShootSession() {
+            ensureFloatWindow(preferring: nil)
+            if let host = floatWindow {
+                ensureBubble(on: host)
+                bubbleView?.setReplaceActive(MediaConfigStore.shared.config.replaceCameraEnabled)
+                refreshChromeVisibility()
+            }
+        }
+        restoreHostKeyWindow()
     }
 
     /// 传输层互斥：局域网 / 数据线 / 本地 同时只活一路。
@@ -488,8 +570,11 @@ final class FloatingOverlayController: CamSettingsPanelDelegate, FloatingBubbleV
     }
 
     private func showPanel() {
+        // 用户隐藏球时先恢复 chrome，再开面板
+        userChromeHidden = false
         ensureFloatWindow(preferring: nil)
         guard let host = floatWindow else { return }
+        ensureBubble(on: host)
         panelVisible = true
         bubbleView?.isHidden = true
         if settingsPanel == nil {
@@ -513,7 +598,7 @@ final class FloatingOverlayController: CamSettingsPanelDelegate, FloatingBubbleV
         settingsPanel?.endEditing(true)
         settingsPanel?.removeFromSuperview()
         settingsPanel = nil
-        bubbleView?.isHidden = pickerChromeHidden
+        refreshChromeVisibility()
         restoreHostKeyWindow()
     }
 
@@ -529,12 +614,7 @@ final class FloatingOverlayController: CamSettingsPanelDelegate, FloatingBubbleV
             if !isShootSession() {
                 fw.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.statusBar.rawValue + 200)
             }
-            if panelVisible {
-                settingsPanel?.isHidden = false
-                bubbleView?.isHidden = true
-            } else {
-                bubbleView?.isHidden = false
-            }
+            refreshChromeVisibility()
             restoreHostKeyWindow()
         }
     }
