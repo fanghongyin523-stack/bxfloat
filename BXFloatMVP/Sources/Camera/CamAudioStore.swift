@@ -23,8 +23,8 @@ final class CamAudioStore {
     private let maxPendingSeconds: Double = 0.60
     /// pending 条数上限（对标 VCam pending 计数裁剪）
     private let maxPendingChunks: Int = 24
-    /// 入环活延迟上限：与视频 maxDelay~480ms / skew-snap~500ms 同簇，禁止 ≥1s 声环
-    private let capLiveLatencySec: Double = 0.55
+    /// 入环活延迟上限：与视频 maxDelay~480ms / softLead~450ms 同簇，禁止 ≥1s 声环
+    private let capLiveLatencySec: Double = 0.48
     /// 拉环侧最少保留：对齐 AVSync ~200ms，禁止再按 1s 垫高延迟
     private let minLiveLatencySec: Double = 0.20
     private let defaultRate = 48_000
@@ -339,13 +339,15 @@ final class CamAudioStore {
         }
     }
 
-    /// 时钟 skew 离散对齐后：冲 pending，并裁掉相对视频过超前的环内音频（与 snap 同拍）。
+    /// 时钟 skew-snap / drop-old 后：冲 pending，裁超前，并收回时钟音沿（与视频同拍）。
     func onPresentationSkewSnap() {
         flushPendingAgainstVideo()
         let videoPTS = AVSyncClock.shared.diagSnapshot().lastVideoPTS
         guard videoPTS >= 0 else { return }
+        let softLead = AVSyncClock.shared.audioSoftLeadSeconds()
         lock.lock()
-        let aheadLimit = videoPTS + 0.35
+        // 裁到 video+softLead，禁止音环继续顶在 500ms+ 超前
+        let aheadLimit = videoPTS + softLead
         let before = chunks.count
         chunks.removeAll { chunk in
             let end = chunk.pts + frameDuration(chunk)
@@ -355,7 +357,13 @@ final class CamAudioStore {
             playhead = max(0, videoPTS)
         }
         let dropped = before - chunks.count
+        var clampTo = videoPTS
+        if let last = chunks.last {
+            clampTo = last.pts + frameDuration(last)
+        }
         lock.unlock()
+        // 同拍收回 lastAudioEndPTS，否则面板 skew 会钉在裁环前的旧音沿
+        AVSyncClock.shared.clampAudioEndPTSAfterAlign(min(clampTo, aheadLimit))
         if dropped > 0 {
             NSLog("[BXFloat][AUDIO] skew-snap trim ahead dropped=%d video=%.3f", dropped, videoPTS)
         }

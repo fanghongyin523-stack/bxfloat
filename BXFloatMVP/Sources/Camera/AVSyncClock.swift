@@ -44,10 +44,11 @@ final class AVSyncClock {
     private let maxDropPerCall: Double = 0.16
     /// 视频墙钟停更：进入恢复期冻音频（对标 audio frozen for video recovery）
     private let videoStallSec: Double = 1.20
-    /// 音画媒体轴 |A−V| 超过此值 → 离散 snap（稳态目标 |skew|<300ms）
-    private let skewSnapThreshold: Double = 0.50
-    /// 两次 skew snap 最小间隔（禁止每帧 snap）
-    private let skewSnapCooldown: Double = 0.55
+    /// 音画媒体轴 |A−V| 超过此值 → 离散 snap（稳态目标 |skew|<300ms）。
+    /// 0.50 时实测 skew 钉在 520–540ms（阈值边缘）不收回 → 收到 0.42。
+    private let skewSnapThreshold: Double = 0.42
+    /// 两次 skew snap 最小间隔（≥0.45s，禁止每帧 snap）
+    private let skewSnapCooldown: Double = 0.50
 
     private(set) var driftResyncCount: Int64 = 0
     private(set) var lastAction: Action = .play
@@ -144,7 +145,7 @@ final class AVSyncClock {
         lock.unlock()
     }
 
-    /// 若刚发生过 skew 离散对齐，消费一次标志（供声环 flush/裁超前）。
+    /// 若刚发生过 skew 离散对齐 / drop-old，消费一次标志（供声环 flush/裁超前）。
     func takeSkewSnapFlag() -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -155,10 +156,21 @@ final class AVSyncClock {
         return false
     }
 
-    /// 软接纳窗：与 skew snap 阈值同簇，禁止音轴领先视频到数秒
-    private let audioSoftLead: Double = 0.55
+    /// snap/drop-old 同拍：若声环已裁掉超前块，把音沿收回，避免面板 skew 钉在旧 lastAudioEndPTS。
+    func clampAudioEndPTSAfterAlign(_ pts: Double) {
+        guard pts.isFinite, pts >= 0 else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if lastAudioEndPTS < 0 || lastAudioEndPTS > pts {
+            lastAudioEndPTS = pts
+        }
+        refreshSkewLocked()
+    }
+
+    /// 软接纳窗：与 skew snap 同簇。0.55 曾让面板 skew 钉在 ~520ms；收到 ≈0.45（≥0.40）。
+    private let audioSoftLead: Double = 0.45
     /// 可暂存等待视频追上的最大超前（failclosed/backlog 有界）
-    private let audioHoldLead: Double = 1.20
+    private let audioHoldLead: Double = 1.00
 
     enum AudioAdmit {
         case accept
@@ -271,7 +283,8 @@ final class AVSyncClock {
             return mediaAnchor
         }
 
-        // 积压：drop-old 离散跳到目标延迟，禁止 1.06x/1.12x 软加速
+        // 积压：drop-old 离散跳到目标延迟，禁止 1.06x/1.12x 软加速；
+        // 置 skewSnapPending，声环同拍 flush/裁超前（禁止只推视频钟）。
         if buffered > maxDelay {
             let ideal = max(0, live - targetDelay)
             let delta = min(maxDropPerCall, max(0, ideal - t))
@@ -279,6 +292,7 @@ final class AVSyncClock {
                 t += delta
                 action = .dropOld
                 driftResyncCount += 1
+                skewSnapPending = true
             }
             buffered = live - t
         }
