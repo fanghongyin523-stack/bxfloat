@@ -59,6 +59,11 @@ final class USBStreamBridge {
     }
 
     func statusLine() -> String {
+        // 产品：USB 直连以 VCU1 主路径为准。已连并出画后不得再显示「USB启动中…」
+        // （本桥是次要 RTSP 回退隧道；isolateTransport 会 start 但 diag 未必更新 → 假死文案）。
+        if Vcu1UsbPuller.shared.isPrimaryPathLive() {
+            return "USB直连中"
+        }
         if !isRunning { return "USB隧道未启动" }
         if diagTunnelPending > 0 { return "USB助手已连 pending=\(diagTunnelPending)" }
         if diagLocalReady { return "USB本机已听，等助手…" }
