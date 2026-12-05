@@ -56,11 +56,11 @@ final class Vcu1UsbPuller {
         queue.async { self.stopLocked() }
     }
 
-    /// VCU1 主路径已连并出画：已连 + VideoConfig（formatDesc）已到 + ok/进环有帧。
-    /// 供 `USBStreamBridge` 清掉误导性的「USB启动中…」（次要 RTSP 隧道态不得盖过主路径）。
+    /// VCU1 主路径已连并出画（面板/桥文案以主路径为准）。
+    /// 用公开 diag，避免仅依赖私有 formatDesc；ok>0 已隐含 Config 已到。
+    @inline(never)
     func isPrimaryPathLive() -> Bool {
         guard diagSenderConnected else { return false }
-        guard formatDesc != nil else { return false }
         if diagDecodeOK > 0 { return true }
         return CamFrameStore.shared.frameCount > 0
     }

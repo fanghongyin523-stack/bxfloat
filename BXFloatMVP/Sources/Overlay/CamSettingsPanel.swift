@@ -483,7 +483,11 @@ final class CamSettingsPanel: UIView, UIDocumentPickerDelegate, UIImagePickerCon
         ipField.superview?.isHidden = !showIP
         switch modeControl.selectedSegmentIndex {
         case 1:
-            modeHint.text = "数据线：无需填地址。电脑开「USB直连助手」推 VCU1，再开「替换摄像头」。\(Vcu1UsbPuller.shared.statusLine()) · \(USBStreamBridge.shared.statusLine())"
+            let vcu1 = Vcu1UsbPuller.shared.statusLine()
+            let bridge: String = Vcu1UsbPuller.shared.isPrimaryPathLive()
+                ? "USB直连中"
+                : USBStreamBridge.shared.statusLine()
+            modeHint.text = "数据线：无需填地址。电脑开「USB直连助手」推 VCU1，再开「替换摄像头」。\(vcu1) · \(bridge)"
         case 2:
             modeHint.text = "本地视频：先选文件。开「替换摄像头」才播放；「推流声音」只控制用推流声还是原麦。"
         default:
@@ -523,11 +527,15 @@ final class CamSettingsPanel: UIView, UIDocumentPickerDelegate, UIImagePickerCon
             cfg.replaceCameraEnabled ? "运行中 · \(clock.actionPanelLabel())" : "替换关·代理保留（应见真摄像头）",
         ]
         if cfg.connectionMode == .usb {
-            lines.append(Vcu1UsbPuller.shared.statusLine())
-            lines.append(USBStreamBridge.shared.statusLine())
-            // 数据线 modeHint 也含桥状态，随面板刷新，避免「启动中」粘在提示行
+            let vcu1 = Vcu1UsbPuller.shared.statusLine()
+            // 主路径已出画：桥文案强制稳态，禁止「USB启动中…」与「VCU1已连」并存
+            let bridge: String = Vcu1UsbPuller.shared.isPrimaryPathLive()
+                ? "USB直连中"
+                : USBStreamBridge.shared.statusLine()
+            lines.append(vcu1)
+            lines.append(bridge)
             if modeControl.selectedSegmentIndex == 1 {
-                modeHint.text = "数据线：无需填地址。电脑开「USB直连助手」推 VCU1，再开「替换摄像头」。\(Vcu1UsbPuller.shared.statusLine()) · \(USBStreamBridge.shared.statusLine())"
+                modeHint.text = "数据线：无需填地址。电脑开「USB直连助手」推 VCU1，再开「替换摄像头」。\(vcu1) · \(bridge)"
             }
         }
         statusLabel.text = lines.joined(separator: "\n")

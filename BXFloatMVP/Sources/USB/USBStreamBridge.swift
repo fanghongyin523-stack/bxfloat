@@ -62,6 +62,8 @@ final class USBStreamBridge {
         // 产品：USB 直连以 VCU1 主路径为准。已连并出画后不得再显示「USB启动中…」
         // （本桥是次要 RTSP 回退隧道；isolateTransport 会 start 但 diag 未必更新 → 假死文案）。
         if Vcu1UsbPuller.shared.isPrimaryPathLive() {
+            // ASCII 探针保留在二进制里，便于核对出包是否含本分支
+            NSLog("BXFloat USB status=USB-READY-VCU1")
             return "USB直连中"
         }
         if !isRunning { return "USB隧道未启动" }
