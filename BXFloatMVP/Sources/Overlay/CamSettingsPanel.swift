@@ -525,6 +525,10 @@ final class CamSettingsPanel: UIView, UIDocumentPickerDelegate, UIImagePickerCon
         if cfg.connectionMode == .usb {
             lines.append(Vcu1UsbPuller.shared.statusLine())
             lines.append(USBStreamBridge.shared.statusLine())
+            // 数据线 modeHint 也含桥状态，随面板刷新，避免「启动中」粘在提示行
+            if modeControl.selectedSegmentIndex == 1 {
+                modeHint.text = "数据线：无需填地址。电脑开「USB直连助手」推 VCU1，再开「替换摄像头」。\(Vcu1UsbPuller.shared.statusLine()) · \(USBStreamBridge.shared.statusLine())"
+            }
         }
         statusLabel.text = lines.joined(separator: "\n")
     }
