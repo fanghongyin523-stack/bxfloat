@@ -45,10 +45,10 @@ final class AVSyncClock {
     /// 视频墙钟停更：进入恢复期冻音频（对标 audio frozen for video recovery）
     private let videoStallSec: Double = 1.20
     /// 音画媒体轴 |A−V| 超过此值 → 离散 snap（稳态目标 |skew|<300ms）。
-    /// 0.50 时实测 skew 钉在 520–540ms（阈值边缘）不收回 → 收到 0.42。
-    private let skewSnapThreshold: Double = 0.42
+    /// 0.42 时仍偶发 275–337ms → 再收到 0.39（不低于 0.38）。
+    private let skewSnapThreshold: Double = 0.39
     /// 两次 skew snap 最小间隔（≥0.45s，禁止每帧 snap）
-    private let skewSnapCooldown: Double = 0.50
+    private let skewSnapCooldown: Double = 0.48
 
     private(set) var driftResyncCount: Int64 = 0
     private(set) var lastAction: Action = .play
@@ -167,8 +167,8 @@ final class AVSyncClock {
         refreshSkewLocked()
     }
 
-    /// 软接纳窗：与 skew snap 同簇。0.55 曾让面板 skew 钉在 ~520ms；收到 ≈0.45（≥0.40）。
-    private let audioSoftLead: Double = 0.45
+    /// 软接纳窗：与 skew snap 同簇。0.45 仍偏松 → 收到 ≈0.42（≥0.40）。
+    private let audioSoftLead: Double = 0.42
     /// 可暂存等待视频追上的最大超前（failclosed/backlog 有界）
     private let audioHoldLead: Double = 1.00
 
