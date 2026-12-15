@@ -43,10 +43,7 @@ final class Vcu1UsbPuller {
     private var needIDRAfterFail = false
     /// 上一帧视频 PTS（秒）；PTS 跳变说明发送端中途丢了参考帧，再解 P 会花屏。
     private var lastVideoPtsSec: Double = -1
-    /// 仅把「真断 GOP」当等 IDR。印迹 LivePacedTx 墙钟 PTS 在 12–20fps / 切档抖动时
-    /// 单帧间隙常 >100ms；0.10 会误锁 needIDR → 整段只解 IDR ≈1fps（37df 实锤）。
-    /// 收到 ≥0.55：明显多帧空洞才等 IDR；VT fail 路径仍立即等 IDR。
-    private let ptsGapWaitIDRSec: Double = 0.55
+    private let ptsGapWaitIDRSec: Double = 0.10
 
     private init() {}
 
@@ -71,7 +68,7 @@ final class Vcu1UsbPuller {
     func statusLine() -> String {
         if !running { return "VCU1未启动" }
         if diagSenderConnected {
-            return "VCU1已连 pk=\(diagPackets) t3=\(diagType3) ok=\(diagDecodeOK) fail=\(diagDecodeFail) aud=\(diagAudioOK) missCfg=\(diagMissingConfig)"
+            return "VCU1已连 pk=\(diagPackets) t3=\(diagType3) ok=\(diagDecodeOK) aud=\(diagAudioOK) missCfg=\(diagMissingConfig)"
         }
         // 发送端断开后继续听；不要把 NWError 粘成主状态（Demo 发完就会断 TCP）
         if diagListening {
@@ -445,7 +442,7 @@ final class Vcu1UsbPuller {
         } else if nalType == 1 || (nalType > 0 && nalType < 24) {
             // 残缺 GOP 后的 P/非关键帧：跳过，等 IDR（不要拼不完整帧）
             if needIDRAfterFail { return }
-            // 仅大空洞才等 IDR。小间隙（墙钟 pacing / 低供帧）继续解 P，禁止误锁成 ~1fps。
+            // 发送端挖空 GOP 后仍发 P：PTS 会跳；VT 往往“成功”但画面已花，必须等 IDR
             if ptsSec >= 0, lastVideoPtsSec >= 0, (ptsSec - lastVideoPtsSec) > ptsGapWaitIDRSec {
                 needIDRAfterFail = true
                 NSLog("BXFloatCam VCU1 PTS gap %.0fms → wait IDR", (ptsSec - lastVideoPtsSec) * 1000)
